@@ -46,9 +46,14 @@ What it reads:
 
 Stages are derived, never declared: reserved; draft (the intent is only on a branch or in the working
 tree); the intent's Status; specced and planned (spec.md / plan.md on the default branch); building
-(`test(<slug>): step N` or `feat(<slug>): step N` commits on any branch); shipped (a `feat(<slug>):
-step N` commit reachable from the default branch, including `* feat(...)` lines in a squash-merge
-body). An intent with stories has shipped once every story that wasn't dropped has.
+(`test(<slug>): step N` or `feat(<slug>): step N` commits on any branch; `steps N-M` too); shipped,
+which means merged into the default branch, whatever deploys it afterwards. A story ships with the
+first of: the merge of its feat/<slug> branch (`Merge pull request #N from <owner>/feat/<slug>`,
+`Merge branch 'feat/<slug>'`), a squash titled `feat(<slug>): ...` or `feat: ...: S2 <slug>`, a
+`feat(<slug>): step N` commit reachable from the default branch (including `* feat(...)` lines in a
+squash body), or, when git shows none of these, a pull request from feat/<slug> that gh reports
+merged. Each is dated by the merge. Work merged under the intent's slug ships all its stories. An
+intent with stories has shipped once every story that wasn't dropped has.
 """
 from __future__ import annotations
 
@@ -80,8 +85,15 @@ STORY = re.compile(r"^ {0,3}[-*+]\s+(?P<strike>~~)?\*\*(?P<sid>S\d+)\s+(?P<slug>
 AFTER = re.compile(r"(?:\*\*|\*|_)?\bAfter:(?:\*\*|\*|_)?[ \t]*(?P<refs>[^.;\n]*)")
 MARKER = re.compile(r"(?:→|->)\s*follow-up:\s*(?P<val>.*)", re.I)
 MARKER_REFS = re.compile(r"\s*(" + SLUG + r"(?:\s*,\s*" + SLUG + r")*)")
-STEP_GREP = r"^(\* )?(test|feat)\(([a-z0-9-]+)\): step [0-9]+"
+STEP_GREP = r"^(\* )?(test|feat)\(([a-z0-9-]+)\): steps? [0-9]+"
 STEP = re.compile(STEP_GREP, re.M)
+# A pull request's own commit on the default branch, whatever the merge style: the merge commit of
+# feat/<slug> (GitHub, git, GitLab, Bitbucket wording), or a squash titled the way build finish titles
+# the pull request, `feat(<slug>): <title>` or `feat: <title>: S2 <story-slug>`.
+END = r"(?=['\s]|$)"
+MERGED = re.compile(r"^Merge (?:pull request #\d+ from \S*?/|(?:remote-tracking )?branch '(?:[^'/]+/)?)feat/("
+                    + SLUG + ")" + END + r"|^Merged in feat/(" + SLUG + ")" + END
+                    + r"|^feat\((" + SLUG + r")\): |^feat: .*: S\d+ (" + SLUG + r")(?: \(#\d+\))?$")
 DRAFT_REF = re.compile(r"refs/(?:remotes/[^/]+|heads)/docs/intent-")
 # Fenced code and HTML comments, blanked before anything is parsed (newlines kept, so line numbers hold).
 BLANKED = re.compile(r"^[ \t]*(```|~~~).*?(?:^[ \t]*\1[^\n]*|\Z)|<!--.*?(?:-->|\Z)", re.S | re.M)
@@ -436,6 +448,33 @@ def added_on(root, ref, path):
 
 
 @functools.lru_cache(None)
+def gh_merged(root, base):
+    """{slug: date} for each pull request from a feat/<slug> branch that gh reports merged into the
+    default branch, or {} without gh. It finds a squash merge whose title and body lost the slug."""
+    gh = shutil.which("gh")
+    if not gh:
+        return {}
+    remotes = set((run_git(root, "remote") or "").split())
+    head, _, rest = base.partition("/")
+    branch = rest if head in remotes and rest else base
+    args = [gh, "pr", "list", "--state", "merged", "--limit", "1000", "--json", "headRefName,mergedAt"]
+    if branch != "HEAD":
+        args += ["--base", branch]
+    try:
+        r = subprocess.run(args, cwd=root, capture_output=True, text=True, timeout=30)
+        prs = json.loads(r.stdout) if r.returncode == 0 else []
+    except (OSError, subprocess.TimeoutExpired, ValueError):
+        return {}
+    out = {}
+    for pr in prs if isinstance(prs, list) else ():
+        m = re.fullmatch(r"feat/(" + SLUG + ")", str(pr.get("headRefName", "")))
+        date = str(pr.get("mergedAt") or "")[:10]
+        if m and date:
+            out[m.group(1)] = max(date, out.get(m.group(1), date))
+    return out
+
+
+@functools.lru_cache(None)
 def pr_state(root, ref):
     """(met, name, what it needs, what it is) for a #N ref, asked of gh."""
     gh = shutil.which("gh")
@@ -456,8 +495,8 @@ def pr_state(root, ref):
 
 
 class History:
-    """Step commits, and the date each file reached the default branch (the merge of its pull
-    request, on the first-parent line, not the commit on the branch)."""
+    """Step commits, merged pull requests, and the date each file reached the default branch (the
+    merge of its pull request, on the first-parent line, not the commit on the branch)."""
 
     def __init__(self, repo):
         self.started, self.shipped, self.added = {}, {}, {}
@@ -469,6 +508,15 @@ class History:
                 self.started[slug] = min(date, self.started.get(slug, date))
                 if kind == "feat" and h in on_base:
                     self.shipped[slug] = max(date, self.shipped.get(slug, date))
+        # The pull request's merge dates what shipped: on a merge, a deploy runs from it.
+        merged = {}
+        for line in (repo.git("log", repo.base, "--first-parent", "--format=%cs%x1f%s") or "").splitlines():
+            date, _, subject = line.partition("\x1f")
+            m = MERGED.match(subject)
+            slug = m and next(g for g in m.groups() if g)
+            if slug:
+                merged[slug] = max(date, merged.get(slug, date))
+        self.shipped.update(merged)
         out = repo.git("log", repo.base, "--first-parent", "-m", "-M", "--diff-filter=AR", "--name-status",
                        "--format=%x1e%cs", "--", "intent") or ""
         moves = []
@@ -695,6 +743,21 @@ class Model:
     def hist(self):
         return History(self.repo)
 
+    @functools.cached_property
+    def gh_merged(self):
+        return gh_merged(self.repo.root, self.repo.base)
+
+    def shipped_on(self, u):
+        """The date a story (or a single-story intent) shipped, or "". Merged is shipped: deploying
+        isn't tracked. Work merged under the intent's own slug ships every story of it. gh is only
+        asked when git shows nothing, for a squash merge that dropped the slug."""
+        slugs = [u.slug] + ([u.intent.slug] if u.sid else [])
+        for dates in (self.hist.shipped, self.gh_merged):
+            found = [dates[s] for s in slugs if s in dates]
+            if found:
+                return max(found)
+        return ""
+
     def state(self, it):
         """The Status that applies: the written one once merged; before that, draft, or superseded
         when another intent folded the draft in."""
@@ -714,9 +777,11 @@ class Model:
         h = self.hist
         if st != "accepted":
             return st, h.added.get(it.path, "")
-        for stage, dates in (("shipped", h.shipped), ("building", h.started)):
-            if u.slug in dates:
-                return stage, dates[u.slug]
+        shipped = self.shipped_on(u)
+        if shipped:
+            return "shipped", shipped
+        if u.slug in h.started:
+            return "building", h.started[u.slug]
         spec_dir = f"intent/{it.folder}" + (f"/{u.slug}" if u.sid else "")
         for stage, f in (("planned", "plan.md"), ("specced", "spec.md")):
             if f"{spec_dir}/{f}" in self.repo.base_paths:

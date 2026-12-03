@@ -312,7 +312,7 @@ printf '#!/bin/sh\n[ "$1" = pr ] && echo OPEN\n' > "$SP/gh-open/gh"
 chmod +x "$SP/gh-merged/gh" "$SP/gh-open/gh"
 
 echo "== intents status: stages are derived from git"
-outp 0 "a merged feature branch is shipped" '2026-01-01-alpha +shipped +since 2026-01-09' "$I" status
+outp 0 "a merged feature branch is shipped, dated by its merge" '2026-01-01-alpha +shipped +since 2026-01-10' "$I" status
 outp 0 "a squash merge body counts as shipped" '2026-01-06-zeta +shipped' "$I" status --all
 outp 0 "specced is dated by the merge, not the branch commit" '2026-01-02-beta +specced +since 2026-01-06' "$I" status
 outp 0 "step commits on an unmerged branch mean building" 'S1 g-one +building' "$I" status
@@ -381,7 +381,7 @@ outp 0 "a repo path to an archived folder is fixed" '`intent/archive/2026-01-06-
 outp 0 "a URL is left alone" 'https://x\.y/intent/2026-01-01-alpha\)' cat intent/2026-01-02-beta/intent.md
 at 2026-01-20 git commit -qm "chore(intent): archive finished intents"
 outn 0 "refs to archived intents still resolve" 'error|isn.t an intent' "$I" check
-outp 0 "an archived intent is read" 'archive/2026-01-01-alpha +shipped +since 2026-01-09' "$I" status --all --base main
+outp 0 "an archived intent is read" 'archive/2026-01-01-alpha +shipped +since 2026-01-10' "$I" status --all --base main
 outp 0 "a moved file keeps the date it was merged" 'archive/2026-01-15-mu +rejected +since 2026-01-14' "$I" status --all --base main
 outp 0 "its follow-ups stay under it" '↳ omega +reserved' "$I" status --base main
 outn 0 "a dependency on an archived intent is met" 'alpha \(needs' "$I" status --base main
@@ -589,6 +589,55 @@ outp 0 "check finds no problems" 'no problems found' "$I" check --base main
 "$I" archive >/dev/null && git commit -qm "chore(intent): archive finished intents"
 outp 0 "archived, the adoption is still shipped" 'adopt-sdlc-kit +shipped' "$I" status --base main
 outp 0 "archived, its candidates stay reserved" 'csv-export +reserved' "$I" status --base main
+cd "$SP" || exit 1
+
+echo "== intents status: merged is shipped, whatever the merge style"
+# Teams that deploy on merge need a merged pull request to read as shipped, with or without step
+# commits, through merge commits, squashes whose message was rewritten, and deleted branches.
+CD="$SP/cd"
+mkdir -p "$CD" && cd "$CD" || exit 1
+git init -q -b main && git config user.email t@t && git config user.name t
+echo x > app.txt && git add -A && git commit -qm init
+stories() { printf '\n## Stories\n- **S1 %s**: one.\n- **S2 %s**: two.\n' "$2" "$3" >> "intent/$1/intent.md"; }
+for f in 2026-02-01-mc 2026-02-02-sq 2026-02-03-st 2026-02-04-cb 2026-02-05-whole 2026-02-06-gh \
+         2026-02-07-open 2026-02-08-pre; do mkintent $f accepted; echo p > intent/$f/plan.md; done
+subst intent/2026-02-01-mc/intent.md "Status:** accepted" "Status:** accepted
+- **Depends on:** sq"
+stories 2026-02-03-st st-one st-two
+stories 2026-02-05-whole w-one w-two
+rm intent/2026-02-03-st/plan.md intent/2026-02-05-whole/plan.md
+at 2026-02-09 git add -A && at 2026-02-09 git commit -qm "docs: intents and plans"
+git switch -q -c feat/mc && echo c > mc && git add -A && at 2026-02-10 git commit -qm "add mc by hand"
+git switch -q main && at 2026-02-11 git merge -q --no-ff feat/mc -m "Merge pull request #2 from x/feat/mc"
+echo c > sq && git add -A && at 2026-02-12 git commit -qm "feat(sq): Single-story title (#3)"
+echo c > st && git add -A && at 2026-02-13 git commit -qm "feat: Stories title: S1 st-one (#4)" -m "Rewritten body."
+echo c > cb && git add -A && at 2026-02-14 git commit -qm "feat: combined (#5)" -m "* test(cb): steps 1-2: A1
+* feat(cb): steps 1-2: two at once"
+git switch -q -c feat/whole && echo c > w && git add -A && at 2026-02-15 git commit -qm "build both stories"
+git switch -q main && at 2026-02-16 git merge -q --no-ff feat/whole -m "Merge branch 'feat/whole'"
+git switch -q -c feat/pre-x && echo c > px && git add -A && at 2026-02-17 git commit -qm "other work"
+git switch -q main && at 2026-02-17 git merge -q --no-ff feat/pre-x -m "Merge pull request #6 from x/feat/pre-x"
+echo c > gh && git add -A && at 2026-02-18 git commit -qm "feat: A title someone rewrote (#7)" -m "No slug here."
+git branch -q -D feat/mc feat/whole feat/pre-x
+git switch -q -c feat/open && git commit -q --allow-empty -m "feat(open): step 1: started" && git switch -q main
+mkdir -p "$SP/gh-list" "$SP/gh-none"
+printf '#!/bin/sh\n[ "$1 $2" = "pr list" ] && echo %s\n' \
+  "'[{\"headRefName\":\"feat/gh\",\"mergedAt\":\"2026-02-20T09:00:00Z\"},{\"headRefName\":\"fix/open\",\"mergedAt\":\"2026-02-21T09:00:00Z\"}]'" \
+  > "$SP/gh-list/gh"
+printf '#!/bin/sh\nexit 1\n' > "$SP/gh-none/gh"
+chmod +x "$SP/gh-list/gh" "$SP/gh-none/gh"
+NOGH=(env PATH="$SP/gh-none:$PATH")
+outp 0 "a merge commit of feat/<slug> ships it, with no step commits" '2026-02-01-mc +shipped +since 2026-02-11' "${NOGH[@]}" "$I" status --all --base main
+outp 0 "a squash titled feat(<slug>): ships it" '2026-02-02-sq +shipped +since 2026-02-12' "${NOGH[@]}" "$I" status --all --base main
+outp 0 "a squash titled ...: S1 <story> ships that story" 'S1 st-one +shipped +since 2026-02-13' "${NOGH[@]}" "$I" status --all --base main
+outp 0 "the other story of that intent isn't shipped" 'S2 st-two +accepted' "${NOGH[@]}" "$I" status --all --base main
+outp 0 "a combined 'steps 1-2' commit counts" '2026-02-04-cb +shipped +since 2026-02-14' "${NOGH[@]}" "$I" status --all --base main
+outp 0 "merging feat/<intent slug> ships every story of it" '^  2026-02-05-whole +shipped' "${NOGH[@]}" "$I" status --all --base main
+outp 0 "a branch whose name only starts with the slug doesn't" '2026-02-08-pre +planned' "${NOGH[@]}" "$I" status --all --base main
+outp 0 "a squash that lost the slug isn't seen without gh" '2026-02-06-gh +planned' "${NOGH[@]}" "$I" status --all --base main
+outp 0 "gh finds it by its feat/<slug> branch, dated by the merge" '2026-02-06-gh +shipped +since 2026-02-20' env PATH="$SP/gh-list:$PATH" "$I" status --all --base main
+outp 0 "a merged branch that isn't feat/<slug> doesn't ship it" '2026-02-07-open +building' env PATH="$SP/gh-list:$PATH" "$I" status --all --base main
+outp 0 "deps sees a merged dependency as met" 'met +sq' "${NOGH[@]}" "$I" deps mc --base main
 cd "$SP" || exit 1
 
 echo "== $pass passed, $fail failed"

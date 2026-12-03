@@ -162,8 +162,9 @@ step touches a database and the plan names integration tests, run them against a
    dropped), this PR completes the intent: also run the checks the intent's Desired outcome gives for
    how we'll know it worked, and record what you observed. Without stories, step 3 already covers them.
 5. Push `feat/<slug>` (`git push -u origin feat/<slug>`) and open a PR against the default branch
-   (`gh pr create --base <branch>`) titled `feat: <intent title>`,
-   with the story appended for a story (`feat: <intent title>: S2 <story-slug>`).
+   (`gh pr create --base <branch>`) titled `feat(<slug>): <intent title>`, or for a story
+   `feat: <intent title>: S2 <story-slug>`. Keep the slug in the title: a squash merge keeps only
+   the title, and `intents status` reads the slug from it to count the story as shipped.
    Pass the body with `--body-file` (a file), not inline. Its body contains:
    - links to `intent.md`, `spec.md`, and `plan.md`, and for a story, its title from the intent;
    - for the intent's last story, the intent's outcome checks and their results;
