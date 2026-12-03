@@ -28,10 +28,12 @@ What it reads:
     - **Status:** draft | accepted | deferred | rejected | superseded
     - **Depends on:** <ref>, <ref>      every story of this intent waits for each one to ship
     - **Supersedes:** <slug>            the old intent's Status must say `superseded`, same change
+    - **Shipped:** YYYY-MM-DD (<why>)   recorded as shipped, for every story, when git can't see it
     A note may follow the refs, in parentheses or after a full stop.
   An optional `## Stories` section, one `###` heading per story, its lines running to the next one:
     ### S1 <story-slug>: <title>
     - **After:** S2, other-slug ships
+    - **Shipped:** YYYY-MM-DD (PROJ-12 closed in Jira)   this story, recorded (sync-jira writes it)
     or, the older form, one list item per story:
     - **S1 <story-slug>**: what ships. Outcomes: 1, 3. After: S2, other-slug ships.
     `After:` naming a story of the same intent waits for that story's spec to merge, or for it to
@@ -51,8 +53,9 @@ which means merged into the default branch, whatever deploys it afterwards. A st
 first of: the merge of its feat/<slug> branch (`Merge pull request #N from <owner>/feat/<slug>`,
 `Merge branch 'feat/<slug>'`), a squash titled `feat(<slug>): ...` or `feat: ...: S2 <slug>`, a
 `feat(<slug>): step N` commit reachable from the default branch (including `* feat(...)` lines in a
-squash body), or, when git shows none of these, a pull request from feat/<slug> that gh reports
-merged. Each is dated by the merge. Work merged under the intent's slug ships all its stories. An
+squash body), or, when git shows none of these, a merged `**Shipped:**` line (the one thing that is
+recorded, not derived: sync-jira proposes it when a story's Jira tickets are closed), then a pull
+request from feat/<slug> that gh reports merged. Each is dated by the merge, or by the line. Work merged under the intent's slug ships all its stories. An
 intent with stories has shipped once every story that wasn't dropped has.
 """
 from __future__ import annotations
@@ -82,6 +85,9 @@ BULLET = re.compile(r"^ {0,3}[-*+]\s+")
 ITEM = re.compile(r"^ {0,3}(?:[-*+]|\d+[.)])\s+")
 STORY_HEADING = re.compile(r"^###\s+(?P<strike>~~)?(?P<sid>S\d+)\s+(?P<slug>[^\s:*~]+)(?P<rest>.*)$")
 STORY = re.compile(r"^ {0,3}[-*+]\s+(?P<strike>~~)?\*\*(?P<sid>S\d+)\s+(?P<slug>[^*\s]+)\*\*(?P<rest>.*)$")
+# Only the bold field, so prose that happens to say "Shipped:" in a story is left alone.
+SHIPPED = re.compile(r"\*\*Shipped:\*\*[ \t]*(?P<val>[^\n]*)")
+SHIPPED_VAL = re.compile(r"\s*(\d{4}-\d{2}-\d{2})\b[\s,.;:–—-]*\(?(?P<note>[^)\n]*)\)?")
 AFTER = re.compile(r"(?:\*\*|\*|_)?\bAfter:(?:\*\*|\*|_)?[ \t]*(?P<refs>[^.;\n]*)")
 MARKER = re.compile(r"(?:→|->)\s*follow-up:\s*(?P<val>.*)", re.I)
 MARKER_REFS = re.compile(r"\s*(" + SLUG + r"(?:\s*,\s*" + SLUG + r")*)")
@@ -141,6 +147,7 @@ class Unit:
     line: int = 1
     dropped: bool = False
     after: list = field(default_factory=list)
+    shipped: tuple = ()  # (date, note) from a recorded Shipped line
 
 
 @dataclass(eq=False)
@@ -151,6 +158,7 @@ class Intent:
     status: str | None = None
     status_line: int = 1
     revisit: str = ""
+    shipped: tuple = ()  # (date, note) from a Shipped line in the header: every story
     depends: list = field(default_factory=list)
     supersedes: list = field(default_factory=list)
     units: list = field(default_factory=list)
@@ -208,6 +216,16 @@ def parse_refs(val, line, ships=False):
         else:
             bad.append(tok)
     return refs, bad
+
+
+def read_shipped(where, n, val, probs):
+    """(date, note) from a Shipped value, `2026-11-30 (RS-12 closed in Jira)`, or () and an error."""
+    m = SHIPPED_VAL.match(plain(re.sub(r"\[([^\]]*)\]\([^)]*\)", r"\1", val)))
+    if not m:
+        probs.append(err(where, n, "can't read the Shipped date: write `Shipped: YYYY-MM-DD (why, e.g. "
+                                   "PROJ-12 closed in Jira)`"))
+        return ()
+    return m.group(1), m.group("note").strip()
 
 
 def parse_intent(folder, where, text):
@@ -271,6 +289,8 @@ def parse_intent(folder, where, text):
         elif key == "revisit":
             r = re.search(r"\d{4}-\d{2}", val)
             it.revisit = r.group(0) if r else ""
+        elif key == "shipped":
+            it.shipped = read_shipped(where, n, val, probs)
         elif key in ("depends on", "supersedes"):
             refs, bad = parse_refs(val, n, ships=True)
             if bad and not refs and any(" " in b for b in bad):
@@ -297,6 +317,8 @@ def parse_intent(folder, where, text):
                                             "separated by commas, with ` ships` to wait for a story of "
                                             "this intent to ship") for b in bad]
             unit.after += refs
+        for sm in SHIPPED.finditer(rest) if not unit.dropped else ():
+            unit.shipped = read_shipped(where, unit.line, sm.group("val"), probs)
     it.units = [u for u, _ in stories] or [Unit(it.slug, it)]
     return it, probs
 
@@ -749,13 +771,25 @@ class Model:
 
     def shipped_on(self, u):
         """The date a story (or a single-story intent) shipped, or "". Merged is shipped: deploying
-        isn't tracked. Work merged under the intent's own slug ships every story of it. gh is only
-        asked when git shows nothing, for a squash merge that dropped the slug."""
+        isn't tracked. Work merged under the intent's own slug ships every story of it. Without a
+        merge git can see, a recorded Shipped line counts (a Jira ticket closed, work merged some other
+        way). gh is only asked when neither shows anything, for a squash merge that dropped the slug."""
         slugs = [u.slug] + ([u.intent.slug] if u.sid else [])
-        for dates in (self.hist.shipped, self.gh_merged):
-            found = [dates[s] for s in slugs if s in dates]
-            if found:
-                return max(found)
+        found = [self.hist.shipped[s] for s in slugs if s in self.hist.shipped]
+        if found:
+            return max(found)
+        recorded = u.shipped or u.intent.shipped
+        if recorded:
+            return recorded[0]
+        found = [self.gh_merged[s] for s in slugs if s in self.gh_merged]
+        return max(found) if found else ""
+
+    def recorded_note(self, u):
+        """The note of the Shipped line that shipped this unit, when git saw no merge."""
+        slugs = [u.slug] + ([u.intent.slug] if u.sid else [])
+        recorded = u.shipped or u.intent.shipped
+        if recorded and not any(s in self.hist.shipped for s in slugs):
+            return "recorded" + (f": {recorded[1]}" if recorded[1] else "")
         return ""
 
     def state(self, it):
@@ -1059,14 +1093,15 @@ def cmd_status(model, only, show_all=False):
         child_of = {c for kids in children.values() for c in kids}
         roots = sorted((i for i in model.intents if i not in child_of), key=lambda i: i.folder)
 
-    def detail(it, stage, since, deps):
+    def detail(it, stage, since, deps, u=None):
         parts = []
         if stage == "superseded" and it.slug in model.successor:
             parts.append(f"by {model.successor[it.slug]}")
             if it.folder in model.branch:
                 parts.append(f"and its branch {short(model.branch[it.folder])} still exists")
         parts += [model.place(it) if stage == "draft" else "", f"since {since}" if since else "",
-                  f"revisit {it.revisit}" if stage == "deferred" and it.revisit else ""]
+                  f"revisit {it.revisit}" if stage == "deferred" and it.revisit else "",
+                  model.recorded_note(u) if u and stage == "shipped" else ""]
         unmet = [f"{name} (needs {need}, is {have})" for ok, name, need, have in deps if not ok]
         parts.append("waiting on " + ", ".join(unmet) if unmet else "")
         return ", ".join(p for p in parts if p)
@@ -1110,7 +1145,7 @@ def cmd_status(model, only, show_all=False):
         for u in it.units if not (header and it.has_stories) else ():
             stage, since = model.unit_stage(u)
             deps = model.deps_of(u) if stage not in ("shipped", "dropped", "rejected", "superseded") else ()
-            info = detail(it, stage, since, deps)
+            info = detail(it, stage, since, deps, u)
             rows.append((sub + f"{u.sid} {u.slug}" if u.sid else name + it.folder, stage,
                          info if u.sid else joined(info, also_by(it))))
         for c in children.get(it, ()) if not only or depth == 0 else ():

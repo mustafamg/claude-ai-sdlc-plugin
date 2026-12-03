@@ -1,6 +1,6 @@
 ---
 name: sync-jira
-description: Mirror accepted intents into Jira (an epic per intent with stories, a Jira story per intent story, blocked-by links, optional subtasks from plan steps), and turn edits or comments made in Jira into intent amendments. Only for projects that set SDLC_JIRA_PROJECT. Use when someone asks to create, sync, update or push Jira tickets for an intent, or to pull Jira comments or edits back. Do NOT use to write or change an intent (/sdlc-kit:new-intent, /sdlc-kit:review-intent) or to move tickets on the board.
+description: Mirror accepted intents into Jira (an epic per intent with stories, a Jira story per intent story, blocked-by links, optional subtasks from plan steps), turn edits or comments made in Jira into intent amendments, and record a story as shipped once the team closes its tickets. Only for projects that set SDLC_JIRA_PROJECT. Use when someone asks to create, sync, update or push Jira tickets for an intent, to pull Jira comments or edits back, or to mark stories finished because their tickets are closed. Do NOT use to write or change an intent (/sdlc-kit:new-intent, /sdlc-kit:review-intent) or to move tickets on the board.
 argument-hint: "[intent or story slug] [--pull]"
 ---
 
@@ -11,9 +11,12 @@ Target: **$ARGUMENTS** (empty means every merged intent)
 The repo is the source of truth and Jira mirrors it. Tickets are made from what's merged to the
 default branch, never from a draft. A change made in Jira comes back only as an intent amendment that
 a human merges. The team moves tickets through the board by hand; this skill never changes a
-ticket's status, except to close a story the intent dropped.
+ticket's status, except to close a story the intent dropped. It reads statuses the other way: once
+every ticket of a story is closed as done, it proposes a `Shipped:` line for that story, so
+`intents status` counts it as shipped even when git can't see the merge (Jira-key branches,
+commits without the slug, work in another repo).
 
-`--pull` reads Jira and drafts amendments, and writes nothing to Jira.
+`--pull` reads Jira, drafts amendments and Shipped lines, and writes nothing to Jira.
 
 ## 0. Gate: is Jira on for this project?
 Run `echo "SDLC_JIRA_PROJECT=$SDLC_JIRA_PROJECT"`. If you can't run it, treat Jira as off. These
@@ -71,6 +74,11 @@ The label is the link between the repo and Jira. Search the project with JQL:
 - **More than one:** stop for that slug and list the duplicates. A human picks which one to keep and
   removes the label from the others.
 
+**A story's tickets** are the one its label finds, plus every Jira key its own `Jira:` line names
+in `intent.md` (a team that linked existing tickets by hand writes `Jira: [PROJ-12](…)` under the
+story's heading, or as a header field for a single-story intent; the line may wrap). Subtasks and
+tasks under those tickets don't count.
+
 For each existing ticket, find its **last sync comment**, which starts `sdlc-kit sync`. It names the
 commit and digest the ticket was last written from.
 
@@ -92,6 +100,14 @@ it and when, and what it asks:
   step 5.
 - **A question or a discussion point:** list it for the user. Don't answer it in Jira yourself.
 - **Nothing to do** (a thank-you, a status note): mention it, once.
+
+**Find stories Jira has closed.** For every story whose `stage` in the export isn't `shipped` or
+dropped, read the status and resolution of each of its tickets. The story is **closed** only when
+every ticket is in the Done status category with a resolution that means the work was done. A ticket
+in `SDLC_JIRA_DROPPED_STATUS`, or resolved as Won't Do, Duplicate, Cannot Reproduce or the like, is
+not done. List the closed stories with their keys and the latest resolution date. List separately a
+story with some tickets closed and others open, or with a resolution you can't read, and ask the user
+about those; don't record them.
 
 With `--pull`, skip step 4.
 
@@ -131,13 +147,33 @@ For each item in step 3 that changes the intent:
 Once that PR merges, the next sync writes the new text over the held ticket and adds a sync comment,
 which ends the hold.
 
-## 6. Report
+## 6. Record closed stories as shipped
+Only for the closed stories from step 3. A Shipped line records a fact the team already decided in
+Jira, so it isn't an amendment: no strike-through, no Decisions row. It still goes through a PR.
+1. Show the list (story, keys, date) and **ask before opening the PR.**
+2. On a yes, branch `docs/shipped-<intent-slug>` from `origin/<default branch>` (after `git fetch`),
+   without switching the user's checkout if it has other work (use a worktree).
+3. For each closed story, add one line as the last bullet of the story's field list, under its
+   `### S<n>` heading (beside `**After:**`): `- **Shipped:** <latest resolution date> (<KEY>, <KEY>
+   closed in Jira)`. For a single-story intent, put it in the header list instead. Never change
+   anything else in the intent.
+4. Run `intents check` on the file: it must report no errors. Then `intents status <intent slug>` must
+   show each story as shipped, `recorded: … closed in Jira`.
+5. Commit `docs(intent): record <stories> as shipped (closed in Jira)`, push, and open the PR against
+   the default branch with the keys, their resolutions and dates in the body. **Never merge it.**
+
+A story git already shows as shipped doesn't get a line. If a ticket is reopened after its story was
+recorded, report it: taking the line out is another PR, for the user to decide.
+
+## 7. Report
 End with a table of slug, ticket key with a link, and what happened. Under it, list the held tickets,
-the open questions found in Jira, and any amendment PRs opened. Say when to run the sync next:
+the open questions found in Jira, the stories recorded as shipped (and the partly closed ones), and
+any amendment or Shipped PRs opened. Say when to run the sync next:
 - after an intent is merged;
 - after a story's spec merges (its ticket gains the spec link and acceptance tests);
 - after a plan merges, when subtasks are turned on;
-- after an amendment merges.
+- after an amendment merges;
+- after the team closes a story's tickets.
 
 ## Hard rules
 - No `SDLC_JIRA_PROJECT`, no sync. Never pick or guess a project key.
@@ -145,4 +181,6 @@ the open questions found in Jira, and any amendment PRs opened. Say when to run 
 - Never delete a Jira ticket, and never move one except a dropped story.
 - Never overwrite a description someone edited in Jira. It becomes an amendment first.
 - Never write to Jira without showing the plan and getting a yes.
+- Never record a story as shipped while any of its tickets is open or closed as not done, and never
+  merge the PR that records it.
 - Never paste a token or password anywhere. The connector handles sign-in.

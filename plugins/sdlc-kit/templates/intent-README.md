@@ -54,7 +54,9 @@ Write them so they can be checked, not as prose:
   do later, so it isn't lost.
 
 `intents status` shows where every intent and story stands, worked out from git: drafts on other
-branches, specced, planned, building, shipped (merged into the default branch). It also lists reserved slugs and who waits on them.
+branches, specced, planned, building, shipped (merged into the default branch, or recorded with a
+`- **Shipped:** <date> (<why>)` line when git can't see the merge; `/sdlc-kit:sync-jira` proposes
+one once the story's Jira tickets are closed). It also lists reserved slugs and who waits on them.
 Follow-ups sit under the intent that promised them. Finished intents are hidden and counted unless a
 follow-up under them is still open; `intents status --all` shows them. To clear finished intents out
 of this folder, run `intents archive` on a clean branch: it moves them into `intent/archive/` and
