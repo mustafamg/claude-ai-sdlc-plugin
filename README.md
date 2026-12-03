@@ -154,7 +154,12 @@ writes "a separate intent" or "a follow-up" with no marker, the hook adds a remi
 Five commands, on PATH while the plugin is enabled. Only `intents archive` changes anything:
 - **`intents status [<slug>]`** derives every stage from git and is never declared: draft (including
   drafts that exist only on `docs/intent-*` branches), the intent's Status, then specced, planned,
-  building and shipped. It also lists reserved slugs and who waits on them.
+  building and shipped. **Shipped means merged into the default branch.** Deploying isn't tracked,
+  so a team whose CI/CD deploys on merge needs nothing more, and `/sdlc-kit:deploy` is only for
+  projects that deploy by hand. It finds the merge however it was done: a merge commit of
+  `feat/<slug>`, a squash titled `feat(<slug>): …` or `feat: …: S2 <slug>`, step commits, or, when a
+  squash dropped the slug, the merged `feat/<slug>` pull request on GitHub (asked of `gh`, if
+  installed and signed in). It also lists reserved slugs and who waits on them.
   Follow-ups, written or only reserved, sit under the intent whose marker promised them; one promised
   by several intents sits under the earliest, with the others named. Finished intents (shipped,
   superseded, rejected) are hidden and counted on the last line, unless a follow-up under them is
@@ -204,7 +209,8 @@ can use that instead:
   In your own shell or CI, export the same variable or pass `--base origin/develop`. `intents status`
   prints the branch it read, and a name that doesn't exist is an error, not an empty list.
 - **Deploys ship the same branch.** If production deploys from somewhere else (`develop` is
-  released to `main`, say), write that release step into `docs/deployment.md`.
+  released to `main`, say), write that release step into `docs/deployment.md`. `intents` counts a
+  story as shipped when it merges into the default branch, not when it's released.
 
 The default branch is one per repo, not per intent. To build one intent against a release branch,
 point `INTENTS_BASE` and `CLAUDE.md` at it for that work.
