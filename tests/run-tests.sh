@@ -637,6 +637,21 @@ outp 0 "a branch whose name only starts with the slug doesn't" '2026-02-08-pre +
 outp 0 "a squash that lost the slug isn't seen without gh" '2026-02-06-gh +planned' "${NOGH[@]}" "$I" status --all --base main
 outp 0 "gh finds it by its feat/<slug> branch, dated by the merge" '2026-02-06-gh +shipped +since 2026-02-20' env PATH="$SP/gh-list:$PATH" "$I" status --all --base main
 outp 0 "a merged branch that isn't feat/<slug> doesn't ship it" '2026-02-07-open +building' env PATH="$SP/gh-list:$PATH" "$I" status --all --base main
+# A Shipped line records what git can't see (a Jira ticket closed, work merged another way).
+mkintent 2026-02-10-rec accepted "- **Shipped:** 2026-02-25 (RS-12 closed in Jira)\n"
+mkintent 2026-02-11-recs accepted
+printf '\n## Stories\n### S1 rs-one: One\n- **Shipped:** 2026-02-26 (RS-13 closed in Jira)\n\n### S2 rs-two: Two\n- Shipped: says the prose, not a field.\n' >> intent/2026-02-11-recs/intent.md
+subst intent/2026-02-02-sq/intent.md "Status:** accepted" "Status:** accepted
+- **Shipped:** 2026-03-01 (also closed in Jira)"
+git add -A && at 2026-02-27 git commit -qm "docs(intent): record shipped work"
+outp 0 "a recorded Shipped line ships a single-story intent" '2026-02-10-rec +shipped +since 2026-02-25, recorded: RS-12 closed in Jira' "${NOGH[@]}" "$I" status --all --base main
+outp 0 "a story's own Shipped line ships it" 'S1 rs-one +shipped +since 2026-02-26, recorded' "${NOGH[@]}" "$I" status --all --base main
+outp 0 "'Shipped:' in prose isn't a field" 'S2 rs-two +accepted' "${NOGH[@]}" "$I" status --all --base main
+outp 0 "a merge git sees wins over a recorded line" '2026-02-02-sq +shipped +since 2026-02-12$' "${NOGH[@]}" "$I" status --all --base main
+subst intent/2026-02-10-rec/intent.md "Shipped:** 2026-02-25" "Shipped:** soon"
+outp 1 "a Shipped line without a date is an error" "can't read the Shipped date" "$I" check --base main
+git checkout -q -- intent
+outp 0 "recorded lines and prose pass check" 'no problems found' "$I" check --base main
 outp 0 "deps sees a merged dependency as met" 'met +sq' "${NOGH[@]}" "$I" deps mc --base main
 cd "$SP" || exit 1
 

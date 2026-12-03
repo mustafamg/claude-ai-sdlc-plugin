@@ -27,7 +27,7 @@ folder. A larger intent lists 2–4 stories, and each one gets its own spec, pla
 | `/sdlc-kit:new-plan <folder>` | 3 Plan | Works in plan mode. Checks the spec against the code and writes `plan.md`: an acceptance criterion → test → step table, ordered steps, lanes, risks, and verification. |
 | `/sdlc-kit:build <folder> [step\|next\|finish]` | 3–4 Build/Test | Test-first, one step at a time: tests from the spec, confirm they fail for the right reason, lock them, code until green, run checks, commit, verify. Resumes half-done steps and supports parallel lanes. `finish` opens the PR with evidence. |
 | `verifier` subagent | 4 Test | Read-only. Checks locks, weakened tests, and test-support changes, runs every check, and grades each acceptance criterion PASS/FAIL/MISSING with quoted evidence. |
-| `/sdlc-kit:sync-jira [slug] [--pull]` | Optional | Only with `SDLC_JIRA_PROJECT` set. Mirrors accepted intents into Jira: an epic per intent with stories, a Jira story per story, blocked-by links, and optionally a subtask per plan step. Edits and comments made in Jira come back as intent amendments, never straight into the repo. |
+| `/sdlc-kit:sync-jira [slug] [--pull]` | Optional | Only with `SDLC_JIRA_PROJECT` set. Mirrors accepted intents into Jira: an epic per intent with stories, a Jira story per story, blocked-by links, and optionally a subtask per plan step. Edits and comments made in Jira come back as intent amendments, never straight into the repo. Once a story's tickets are closed as done, it proposes a PR recording the story as shipped. |
 | `/sdlc-kit:deploy` | 5 Deploy | Follows the project's runbook: read-only status, then human go-ahead, then a rollback point, then one step at a time, then a report. |
 | Guard hook | All | Blocks access to real `.env*` files and edits to paths listed in `.claude/protected-paths`. |
 | Test-lock hook + `test-lock` | 3–4 | Freezes tests once written (below). |
@@ -159,7 +159,10 @@ Five commands, on PATH while the plugin is enabled. Only `intents archive` chang
   projects that deploy by hand. It finds the merge however it was done: a merge commit of
   `feat/<slug>`, a squash titled `feat(<slug>): …` or `feat: …: S2 <slug>`, step commits, or, when a
   squash dropped the slug, the merged `feat/<slug>` pull request on GitHub (asked of `gh`, if
-  installed and signed in). It also lists reserved slugs and who waits on them.
+  installed and signed in). For work git can't tie to a story (Jira-key branches, commits without
+  the slug, code in another repo), a merged `- **Shipped:** <date> (<why>)` line under the story's
+  heading, or in a single-story intent's header, counts instead; `/sdlc-kit:sync-jira` proposes it
+  once the story's Jira tickets are closed. It also lists reserved slugs and who waits on them.
   Follow-ups, written or only reserved, sit under the intent whose marker promised them; one promised
   by several intents sits under the earliest, with the others named. Finished intents (shipped,
   superseded, rejected) are hidden and counted on the last line, unless a follow-up under them is
@@ -246,17 +249,23 @@ merged intent into tickets:
 | A dropped story | a comment, then `Won't Do` |
 
 - **The repo stays the source.** Every ticket is labelled `sdlc:<slug>`, so the sync updates the same
-  tickets each time and never duplicates them. Nothing is written back into an accepted intent.
+  tickets each time and never duplicates them. Nothing is written back into an accepted intent
+  except through a PR a human merges.
 - **Jira changes come back as amendments.** Before writing, the sync reads each ticket. A
   description someone edited in Jira isn't overwritten: it becomes an amendment through
   `/sdlc-kit:review-intent`, in a PR a human merges. `--pull` does only this half.
 - **The team moves tickets by hand.** The sync never changes a ticket's status, except to close a
   dropped story.
+- **A closed story is shipped.** When every ticket of a story (its labelled one, plus the keys on its
+  `Jira:` line) is closed as done, and git doesn't already show the story shipped, the sync proposes
+  a PR adding `- **Shipped:** <resolution date> (<keys> closed in Jira)` under the story. Once it
+  merges, `intents status` shows the story as shipped, marked `recorded`. A story with any ticket
+  still open, or closed as Won't Do, isn't recorded.
 - **Settings:** `SDLC_JIRA_EPIC_TYPE`, `SDLC_JIRA_STORY_TYPE`, `SDLC_JIRA_SUBTASK_TYPE`,
   `SDLC_JIRA_BLOCKS_LINK` and `SDLC_JIRA_DROPPED_STATUS` override the names when the project's Jira
   differs (`Epic`, `Story`, `Subtask`, `Blocks`, `Won't Do`).
 - **It needs the Atlassian connector,** signed in with `/mcp` by whoever runs the sync. Run it after an
-  intent, spec, plan or amendment merges.
+  intent, spec, plan or amendment merges, and after the team closes a story's tickets.
 
 Without `SDLC_JIRA_PROJECT`, no skill mentions Jira, and `/sdlc-kit:sync-jira` stops with these setup
 steps rather than asking for a key.
