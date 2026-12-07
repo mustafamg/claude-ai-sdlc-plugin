@@ -38,8 +38,9 @@ intent takes. Its name without a date is the slug that branches and commits use.
 
    `/sdlc-kit:build <work folder> finish` verifies everything and opens the PR with the evidence. The
    intent's last story to finish also runs the intent's own "how we'll know it worked" checks.
-6. **Review and deploy (Stage 5).** Review the PR, collect the sign-offs it lists, merge it, then run
-   `/sdlc-kit:deploy`.
+6. **Review and deploy (Stage 5).** Review the PR, collect the sign-offs it lists, and merge it. The
+   merge is what `intents status` counts as shipped. If CI/CD deploys on merge, that's the end; if the
+   project deploys by hand, run `/sdlc-kit:deploy`.
 
 Small fixes (typos, one-line bugs, dependency bumps) skip this and go straight to a PR.
 
@@ -53,7 +54,9 @@ Write them so they can be checked, not as prose:
   do later, so it isn't lost.
 
 `intents status` shows where every intent and story stands, worked out from git: drafts on other
-branches, specced, planned, building, shipped. It also lists reserved slugs and who waits on them.
+branches, specced, planned, building, shipped (merged into the default branch, or recorded with a
+`- **Shipped:** <date> (<why>)` line when git can't see the merge; `/sdlc-kit:sync-jira` proposes
+one once the story's Jira tickets are closed). It also lists reserved slugs and who waits on them.
 Follow-ups sit under the intent that promised them. Finished intents are hidden and counted unless a
 follow-up under them is still open; `intents status --all` shows them. To clear finished intents out
 of this folder, run `intents archive` on a clean branch: it moves them into `intent/archive/` and

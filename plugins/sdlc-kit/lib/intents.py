@@ -28,10 +28,12 @@ What it reads:
     - **Status:** draft | accepted | deferred | rejected | superseded
     - **Depends on:** <ref>, <ref>      every story of this intent waits for each one to ship
     - **Supersedes:** <slug>            the old intent's Status must say `superseded`, same change
+    - **Shipped:** YYYY-MM-DD (<why>)   recorded as shipped, for every story, when git can't see it
     A note may follow the refs, in parentheses or after a full stop.
   An optional `## Stories` section, one `###` heading per story, its lines running to the next one:
     ### S1 <story-slug>: <title>
     - **After:** S2, other-slug ships
+    - **Shipped:** YYYY-MM-DD (PROJ-12 closed in Jira)   this story, recorded (sync-jira writes it)
     or, the older form, one list item per story:
     - **S1 <story-slug>**: what ships. Outcomes: 1, 3. After: S2, other-slug ships.
     `After:` naming a story of the same intent waits for that story's spec to merge, or for it to
@@ -46,9 +48,15 @@ What it reads:
 
 Stages are derived, never declared: reserved; draft (the intent is only on a branch or in the working
 tree); the intent's Status; specced and planned (spec.md / plan.md on the default branch); building
-(`test(<slug>): step N` or `feat(<slug>): step N` commits on any branch); shipped (a `feat(<slug>):
-step N` commit reachable from the default branch, including `* feat(...)` lines in a squash-merge
-body). An intent with stories has shipped once every story that wasn't dropped has.
+(`test(<slug>): step N` or `feat(<slug>): step N` commits on any branch; `steps N-M` too); shipped,
+which means merged into the default branch, whatever deploys it afterwards. A story ships with the
+first of: the merge of its feat/<slug> branch (`Merge pull request #N from <owner>/feat/<slug>`,
+`Merge branch 'feat/<slug>'`), a squash titled `feat(<slug>): ...` or `feat: ...: S2 <slug>`, a
+`feat(<slug>): step N` commit reachable from the default branch (including `* feat(...)` lines in a
+squash body), or, when git shows none of these, a merged `**Shipped:**` line (the one thing that is
+recorded, not derived: sync-jira proposes it when a story's Jira tickets are closed), then a pull
+request from feat/<slug> that gh reports merged. Each is dated by the merge, or by the line. Work merged under the intent's slug ships all its stories. An
+intent with stories has shipped once every story that wasn't dropped has.
 """
 from __future__ import annotations
 
@@ -77,11 +85,21 @@ BULLET = re.compile(r"^ {0,3}[-*+]\s+")
 ITEM = re.compile(r"^ {0,3}(?:[-*+]|\d+[.)])\s+")
 STORY_HEADING = re.compile(r"^###\s+(?P<strike>~~)?(?P<sid>S\d+)\s+(?P<slug>[^\s:*~]+)(?P<rest>.*)$")
 STORY = re.compile(r"^ {0,3}[-*+]\s+(?P<strike>~~)?\*\*(?P<sid>S\d+)\s+(?P<slug>[^*\s]+)\*\*(?P<rest>.*)$")
+# Only the bold field, so prose that happens to say "Shipped:" in a story is left alone.
+SHIPPED = re.compile(r"\*\*Shipped:\*\*[ \t]*(?P<val>[^\n]*)")
+SHIPPED_VAL = re.compile(r"\s*(\d{4}-\d{2}-\d{2})\b[\s,.;:–—-]*\(?(?P<note>[^)\n]*)\)?")
 AFTER = re.compile(r"(?:\*\*|\*|_)?\bAfter:(?:\*\*|\*|_)?[ \t]*(?P<refs>[^.;\n]*)")
 MARKER = re.compile(r"(?:→|->)\s*follow-up:\s*(?P<val>.*)", re.I)
 MARKER_REFS = re.compile(r"\s*(" + SLUG + r"(?:\s*,\s*" + SLUG + r")*)")
-STEP_GREP = r"^(\* )?(test|feat)\(([a-z0-9-]+)\): step [0-9]+"
+STEP_GREP = r"^(\* )?(test|feat)\(([a-z0-9-]+)\): steps? [0-9]+"
 STEP = re.compile(STEP_GREP, re.M)
+# A pull request's own commit on the default branch, whatever the merge style: the merge commit of
+# feat/<slug> (GitHub, git, GitLab, Bitbucket wording), or a squash titled the way build finish titles
+# the pull request, `feat(<slug>): <title>` or `feat: <title>: S2 <story-slug>`.
+END = r"(?=['\s]|$)"
+MERGED = re.compile(r"^Merge (?:pull request #\d+ from \S*?/|(?:remote-tracking )?branch '(?:[^'/]+/)?)feat/("
+                    + SLUG + ")" + END + r"|^Merged in feat/(" + SLUG + ")" + END
+                    + r"|^feat\((" + SLUG + r")\): |^feat: .*: S\d+ (" + SLUG + r")(?: \(#\d+\))?$")
 DRAFT_REF = re.compile(r"refs/(?:remotes/[^/]+|heads)/docs/intent-")
 # Fenced code and HTML comments, blanked before anything is parsed (newlines kept, so line numbers hold).
 BLANKED = re.compile(r"^[ \t]*(```|~~~).*?(?:^[ \t]*\1[^\n]*|\Z)|<!--.*?(?:-->|\Z)", re.S | re.M)
@@ -129,6 +147,7 @@ class Unit:
     line: int = 1
     dropped: bool = False
     after: list = field(default_factory=list)
+    shipped: tuple = ()  # (date, note) from a recorded Shipped line
 
 
 @dataclass(eq=False)
@@ -139,6 +158,7 @@ class Intent:
     status: str | None = None
     status_line: int = 1
     revisit: str = ""
+    shipped: tuple = ()  # (date, note) from a Shipped line in the header: every story
     depends: list = field(default_factory=list)
     supersedes: list = field(default_factory=list)
     units: list = field(default_factory=list)
@@ -196,6 +216,16 @@ def parse_refs(val, line, ships=False):
         else:
             bad.append(tok)
     return refs, bad
+
+
+def read_shipped(where, n, val, probs):
+    """(date, note) from a Shipped value, `2026-11-30 (RS-12 closed in Jira)`, or () and an error."""
+    m = SHIPPED_VAL.match(plain(re.sub(r"\[([^\]]*)\]\([^)]*\)", r"\1", val)))
+    if not m:
+        probs.append(err(where, n, "can't read the Shipped date: write `Shipped: YYYY-MM-DD (why, e.g. "
+                                   "PROJ-12 closed in Jira)`"))
+        return ()
+    return m.group(1), m.group("note").strip()
 
 
 def parse_intent(folder, where, text):
@@ -259,6 +289,8 @@ def parse_intent(folder, where, text):
         elif key == "revisit":
             r = re.search(r"\d{4}-\d{2}", val)
             it.revisit = r.group(0) if r else ""
+        elif key == "shipped":
+            it.shipped = read_shipped(where, n, val, probs)
         elif key in ("depends on", "supersedes"):
             refs, bad = parse_refs(val, n, ships=True)
             if bad and not refs and any(" " in b for b in bad):
@@ -285,6 +317,8 @@ def parse_intent(folder, where, text):
                                             "separated by commas, with ` ships` to wait for a story of "
                                             "this intent to ship") for b in bad]
             unit.after += refs
+        for sm in SHIPPED.finditer(rest) if not unit.dropped else ():
+            unit.shipped = read_shipped(where, unit.line, sm.group("val"), probs)
     it.units = [u for u, _ in stories] or [Unit(it.slug, it)]
     return it, probs
 
@@ -436,6 +470,33 @@ def added_on(root, ref, path):
 
 
 @functools.lru_cache(None)
+def gh_merged(root, base):
+    """{slug: date} for each pull request from a feat/<slug> branch that gh reports merged into the
+    default branch, or {} without gh. It finds a squash merge whose title and body lost the slug."""
+    gh = shutil.which("gh")
+    if not gh:
+        return {}
+    remotes = set((run_git(root, "remote") or "").split())
+    head, _, rest = base.partition("/")
+    branch = rest if head in remotes and rest else base
+    args = [gh, "pr", "list", "--state", "merged", "--limit", "1000", "--json", "headRefName,mergedAt"]
+    if branch != "HEAD":
+        args += ["--base", branch]
+    try:
+        r = subprocess.run(args, cwd=root, capture_output=True, text=True, timeout=30)
+        prs = json.loads(r.stdout) if r.returncode == 0 else []
+    except (OSError, subprocess.TimeoutExpired, ValueError):
+        return {}
+    out = {}
+    for pr in prs if isinstance(prs, list) else ():
+        m = re.fullmatch(r"feat/(" + SLUG + ")", str(pr.get("headRefName", "")))
+        date = str(pr.get("mergedAt") or "")[:10]
+        if m and date:
+            out[m.group(1)] = max(date, out.get(m.group(1), date))
+    return out
+
+
+@functools.lru_cache(None)
 def pr_state(root, ref):
     """(met, name, what it needs, what it is) for a #N ref, asked of gh."""
     gh = shutil.which("gh")
@@ -456,8 +517,8 @@ def pr_state(root, ref):
 
 
 class History:
-    """Step commits, and the date each file reached the default branch (the merge of its pull
-    request, on the first-parent line, not the commit on the branch)."""
+    """Step commits, merged pull requests, and the date each file reached the default branch (the
+    merge of its pull request, on the first-parent line, not the commit on the branch)."""
 
     def __init__(self, repo):
         self.started, self.shipped, self.added = {}, {}, {}
@@ -469,6 +530,15 @@ class History:
                 self.started[slug] = min(date, self.started.get(slug, date))
                 if kind == "feat" and h in on_base:
                     self.shipped[slug] = max(date, self.shipped.get(slug, date))
+        # The pull request's merge dates what shipped: on a merge, a deploy runs from it.
+        merged = {}
+        for line in (repo.git("log", repo.base, "--first-parent", "--format=%cs%x1f%s") or "").splitlines():
+            date, _, subject = line.partition("\x1f")
+            m = MERGED.match(subject)
+            slug = m and next(g for g in m.groups() if g)
+            if slug:
+                merged[slug] = max(date, merged.get(slug, date))
+        self.shipped.update(merged)
         out = repo.git("log", repo.base, "--first-parent", "-m", "-M", "--diff-filter=AR", "--name-status",
                        "--format=%x1e%cs", "--", "intent") or ""
         moves = []
@@ -695,6 +765,33 @@ class Model:
     def hist(self):
         return History(self.repo)
 
+    @functools.cached_property
+    def gh_merged(self):
+        return gh_merged(self.repo.root, self.repo.base)
+
+    def shipped_on(self, u):
+        """The date a story (or a single-story intent) shipped, or "". Merged is shipped: deploying
+        isn't tracked. Work merged under the intent's own slug ships every story of it. Without a
+        merge git can see, a recorded Shipped line counts (a Jira ticket closed, work merged some other
+        way). gh is only asked when neither shows anything, for a squash merge that dropped the slug."""
+        slugs = [u.slug] + ([u.intent.slug] if u.sid else [])
+        found = [self.hist.shipped[s] for s in slugs if s in self.hist.shipped]
+        if found:
+            return max(found)
+        recorded = u.shipped or u.intent.shipped
+        if recorded:
+            return recorded[0]
+        found = [self.gh_merged[s] for s in slugs if s in self.gh_merged]
+        return max(found) if found else ""
+
+    def recorded_note(self, u):
+        """The note of the Shipped line that shipped this unit, when git saw no merge."""
+        slugs = [u.slug] + ([u.intent.slug] if u.sid else [])
+        recorded = u.shipped or u.intent.shipped
+        if recorded and not any(s in self.hist.shipped for s in slugs):
+            return "recorded" + (f": {recorded[1]}" if recorded[1] else "")
+        return ""
+
     def state(self, it):
         """The Status that applies: the written one once merged; before that, draft, or superseded
         when another intent folded the draft in."""
@@ -714,9 +811,11 @@ class Model:
         h = self.hist
         if st != "accepted":
             return st, h.added.get(it.path, "")
-        for stage, dates in (("shipped", h.shipped), ("building", h.started)):
-            if u.slug in dates:
-                return stage, dates[u.slug]
+        shipped = self.shipped_on(u)
+        if shipped:
+            return "shipped", shipped
+        if u.slug in h.started:
+            return "building", h.started[u.slug]
         spec_dir = f"intent/{it.folder}" + (f"/{u.slug}" if u.sid else "")
         for stage, f in (("planned", "plan.md"), ("specced", "spec.md")):
             if f"{spec_dir}/{f}" in self.repo.base_paths:
@@ -994,14 +1093,15 @@ def cmd_status(model, only, show_all=False):
         child_of = {c for kids in children.values() for c in kids}
         roots = sorted((i for i in model.intents if i not in child_of), key=lambda i: i.folder)
 
-    def detail(it, stage, since, deps):
+    def detail(it, stage, since, deps, u=None):
         parts = []
         if stage == "superseded" and it.slug in model.successor:
             parts.append(f"by {model.successor[it.slug]}")
             if it.folder in model.branch:
                 parts.append(f"and its branch {short(model.branch[it.folder])} still exists")
         parts += [model.place(it) if stage == "draft" else "", f"since {since}" if since else "",
-                  f"revisit {it.revisit}" if stage == "deferred" and it.revisit else ""]
+                  f"revisit {it.revisit}" if stage == "deferred" and it.revisit else "",
+                  model.recorded_note(u) if u and stage == "shipped" else ""]
         unmet = [f"{name} (needs {need}, is {have})" for ok, name, need, have in deps if not ok]
         parts.append("waiting on " + ", ".join(unmet) if unmet else "")
         return ", ".join(p for p in parts if p)
@@ -1045,7 +1145,7 @@ def cmd_status(model, only, show_all=False):
         for u in it.units if not (header and it.has_stories) else ():
             stage, since = model.unit_stage(u)
             deps = model.deps_of(u) if stage not in ("shipped", "dropped", "rejected", "superseded") else ()
-            info = detail(it, stage, since, deps)
+            info = detail(it, stage, since, deps, u)
             rows.append((sub + f"{u.sid} {u.slug}" if u.sid else name + it.folder, stage,
                          info if u.sid else joined(info, also_by(it))))
         for c in children.get(it, ()) if not only or depth == 0 else ():
