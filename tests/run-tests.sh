@@ -458,6 +458,12 @@ outp 2 "export: an unknown slug" 'no intent or story' "$I" export nope
 jx 0 "export: links are file paths without a web remote" "$T1.spec.url == \"intent/2026-01-05-theta/t-one/spec.md\"" "$I" export theta
 git remote set-url origin git@github.com:o/r.git
 jx 0 "export: links point at the default branch on GitHub" "$T1.spec.url == \"https://github.com/o/r/blob/main/intent/2026-01-05-theta/t-one/spec.md\"" "$I" export theta
+git remote set-url origin git@ssh.github.com:o/r.git
+jx 0 "export: GitHub's ssh.github.com host links to github.com" "$T1.spec.url == \"https://github.com/o/r/blob/main/intent/2026-01-05-theta/t-one/spec.md\"" "$I" export theta
+git remote set-url origin git@bitbucket.org:w/r.git
+jx 0 "export: Bitbucket links use /src/" "$T1.spec.url == \"https://bitbucket.org/w/r/src/main/intent/2026-01-05-theta/t-one/spec.md\"" "$I" export theta
+git remote set-url origin git@ssh.bitbucket.org:w/r.git
+jx 0 "export: Bitbucket's ssh.bitbucket.org host links to bitbucket.org" '.repo_url == "https://bitbucket.org/w/r"' "$I" export theta
 git remote set-url origin "$SP/ip-origin.git"
 
 echo "== intents check: relations and layout"

@@ -409,9 +409,15 @@ class Repo:
         m = re.fullmatch(r"(?:https?://|ssh://)?(?:[^@/]+@)?([^/:]+)[:/](.+?)(?:\.git)?/?", url)
         if not m or "." not in m.group(1):
             return ""
-        # An ssh host alias for a second account (github.com-work) is still that host.
-        host = re.sub(r"^(github\.com|gitlab\.com|bitbucket\.org)\b.*", r"\1", m.group(1))
+        # An ssh host alias for a second account (github.com-work) is still that host, and so is
+        # the host's ssh-only name (ssh.github.com, ssh.bitbucket.org), which serves no web pages.
+        host = re.sub(r"^(?:ssh\.)?(github\.com|gitlab\.com|bitbucket\.org)\b.*", r"\1", m.group(1))
         return f"https://{host}/{m.group(2)}"
+
+    @property
+    def file_path(self):
+        """The URL segment before <rev>/<path>: Bitbucket browses files under /src/, the others /blob/."""
+        return "src" if self.web.startswith("https://bitbucket.org/") else "blob"
 
     def cat(self, specs):
         """Many objects read in one git call: {spec: (sha, type, data)}. Missing ones are left out."""
@@ -929,7 +935,7 @@ PLAN_STEP = re.compile(r"^ {0,3}(\d+)[.)]\s+\*\*(.+?)\*\*")
 
 
 def link(repo, rev, path):
-    return f"{repo.web}/blob/{rev}/{path}" if repo.web else path
+    return f"{repo.web}/{repo.file_path}/{rev}/{path}" if repo.web else path
 
 
 def sections(text):
